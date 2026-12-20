@@ -98,6 +98,20 @@ public final class UsbLink {
         }
     }
 
+    /**
+     * Version ("2.70") of Razer's firmware or the bootloader, whichever is attached, else null.  KishiDS firmware reports a DualShock 4's
+     * number there, which says nothing about the controller, so it is left out.
+     */
+    public String version() {
+        UsbDevice d = device;
+        State s = state;
+        return d != null && (s == State.STOCK || s == State.BOOTLOADER) ? versionOf(d) : null;
+    }
+
+    private static String versionOf(UsbDevice d) {
+        return Build.VERSION.SDK_INT >= 28 ? d.getVersion() : DfuFlasher.fromDecimalBytes(d.getVersion());
+    }
+
     public String logText() { synchronized (logBuf) { return logBuf.toString(); } }
 
     // ---------------------------------------------------------------- lifecycle
@@ -493,6 +507,10 @@ public final class UsbLink {
             UsbDevice d = null;
             for (UsbDevice x : mgr.getDeviceList().values()) if (x.getVendorId() == VID_RAZER && x.getProductId() == PID_BOOT) d = x;
             if (d == null) return fail("The Kishi bootloader isn't connected. Hold Y + B + Right Function while plugging it in.");
+            String version = versionOf(d);
+            log("Bootloader version " + version);
+            String unsupported = DfuFlasher.unsupportedReason(version);
+            if (unsupported != null) return fail(unsupported);
             if (!mgr.hasPermission(d)) return fail("KishiDS doesn't have permission to use the bootloader yet. Allow it in the prompt, then try again.");
             c = mgr.openDevice(d);
             if (c == null) return fail("Android wouldn't let the app open the bootloader.");
