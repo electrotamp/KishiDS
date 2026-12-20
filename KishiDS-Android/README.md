@@ -46,9 +46,14 @@ Decompiling Razer's Android app (`com.razer.mobilegamepad.en`, library `com.raze
 3. It picks the image by the controller's bcdDevice firmware version (2.70 for this unit's family).
 
 KishiDS does the same transfer (`core/DfuFlasher.java`), additionally polling `GET_STATUS` until the bootloader is idle after each block (as `dfu-util`
-does), checking every status, and treating the controller's reset after manifest as success. The same user steps apply, so the Firmware page walks
+does), asking again when a `GET_STATUS` goes unanswered, checking every status, and treating the controller's reset after manifest as success. The same user steps apply, so the Firmware page walks
 through them. Razer's original image is not bundled: with Razer's Kishi app installed, **Find it for me** reads it straight from the installed package
 (verified by SHA-256); otherwise pick the `.apk` / `.bin` file.
+
+## Supported hardware
+
+Only the original `legacy` family (firmware 2.70). Razer also shipped Kishis with another MCU, whose USB version starts with 12 (Razer's app shows
+12.99 as "2.99"). The app shows the version and refuses to flash those: one took the whole transfer and then restarted with Razer's firmware.
 
 ## Not yet verified on a phone
 
