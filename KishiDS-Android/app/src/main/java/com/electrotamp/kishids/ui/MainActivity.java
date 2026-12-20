@@ -510,8 +510,8 @@ public final class MainActivity extends Activity implements Host {
         switch (m.device) {
             case CUSTOM: return "Kishi connected";
             case CUSTOM_LOCKED: return m.accessDenied ? "Allow access" : "Connecting…";
-            case STOCK: return "Kishi · stock";
-            case BOOTLOADER: return "Update mode";
+            case STOCK: return "Kishi · stock" + m.versionSuffix();
+            case BOOTLOADER: return "Update mode" + m.versionSuffix();
             default: return "No controller";
         }
     }

@@ -181,6 +181,10 @@ public final class SelfTest {
         testDfu(stock != null ? stock : image, false, false);
         testDfu(stock != null ? stock : image, true, false);
         testDfu(stock != null ? stock : image, false, true);
+        testDfuStalls(image);
+        check("dfu: the 2.x family may be flashed", DfuFlasher.unsupportedReason("2.70") == null && DfuFlasher.unsupportedReason("10.99") == null);
+        check("version: decimal bytes from Android 8 and older", "12.70".equals(DfuFlasher.fromDecimalBytes("18.112")) && "2.70".equals(DfuFlasher.fromDecimalBytes("2.112")) && "x".equals(DfuFlasher.fromDecimalBytes("x")));
+        check("dfu: the 12.x family is refused", DfuFlasher.unsupportedReason("12.70") != null && DfuFlasher.unsupportedReason("12.99") != null);
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
@@ -198,13 +202,22 @@ public final class SelfTest {
         final ByteArrayOutputStream received = new ByteArrayOutputStream();
         int manifestPolls;
         boolean gone;
+        int stallsPerBlock, manifestStalls;   // GET_STATUS requests to fail after each block / after the final zero-length block
+        int stallsLeft;
+        int busyPolls;                        // extra dfuDNBUSY answers after each block, with a poll timeout of 0
+        int busyLeft;
+        boolean loseEnd;                      // fail the first zero-length DNLOAD without seeing it
+        boolean loseBlock;                    // fall back to dfuIDLE after the first block, as a bootloader that restarted would
 
         FakeBootloader(boolean reject, boolean resetAtManifest) { this.reject = reject; this.resetAtManifest = resetAtManifest; }
 
         @Override public int control(int type, int req, int value, int index, byte[] buf, int len, int timeout) {
             if (gone) return -1;
             if (type == 0xA1 && req == 3) {   // GET_STATUS
+                if (stallsLeft > 0) { stallsLeft--; return -1; }   // too busy writing flash to answer; nothing is lost
+                if (loseBlock && state == 3) state = 2;
                 if (state == 3) { state = 4; busyOnce = true; }
+                else if (state == 4 && busyLeft > 0) busyLeft--;
                 else if (state == 4 && busyOnce) { busyOnce = false; state = 5; }   // first poll says busy, the next says idle
                 else if (state == 6) {
                     manifestPolls++;
@@ -221,15 +234,54 @@ public final class SelfTest {
             if (type == 0x21 && req == 6) { state = 2; return 0; }              // ABORT
             if (type == 0x21 && req == 1) {                                     // DNLOAD
                 if (state != 2 && state != 5) return -1;
-                if (len == 0) { state = 6; return 0; }
+                if (len == 0 && loseEnd) { loseEnd = false; return -1; }
+                if (len == 0) { state = 6; stallsLeft = manifestStalls; return 0; }
                 if (value != nextBlock) return -1;
                 nextBlock++;
                 received.write(buf, 0, len);
                 state = 3;
+                stallsLeft = stallsPerBlock;
+                busyLeft = nextBlock == 1 ? busyPolls : 0;
                 return len;
             }
             return -1;
         }
+    }
+
+    static final DfuFlasher.Listener QUIET = new DfuFlasher.Listener() {
+        @Override public void progress(double f) { }
+        @Override public void log(String l) { }
+    };
+
+    /** Issue #4: the bootloader fails GET_STATUS while it writes a block to flash, then carries on normally. */
+    static void testDfuStalls(byte[] img) {
+        FakeBootloader bl = new FakeBootloader(false, true);
+        bl.stallsPerBlock = 2;
+        DfuFlasher.Result r = DfuFlasher.flash(bl, img, QUIET);
+        check("dfu: unanswered GET_STATUS after a block is retried (" + r.message + ")", r.success);
+        check("dfu: retrying the status never resends a block", Arrays.equals(bl.received.toByteArray(), img));
+
+        bl = new FakeBootloader(true, false);
+        bl.manifestStalls = 2;
+        check("dfu: a rejection behind unanswered status requests is not mistaken for a restart", !DfuFlasher.flash(bl, img, QUIET).success);
+
+        bl = new FakeBootloader(false, false);
+        bl.stallsPerBlock = Integer.MAX_VALUE;
+        r = DfuFlasher.flash(bl, img, QUIET);
+        check("dfu: a bootloader that never answers again is a failure", !r.success && r.message.contains("stopped answering after block 1 "));
+
+        bl = new FakeBootloader(false, true);
+        bl.busyPolls = 300;
+        check("dfu: a long erase reported as dfuDNBUSY is waited for", DfuFlasher.flash(bl, img, QUIET).success);
+
+        bl = new FakeBootloader(false, true);
+        bl.loseEnd = true;
+        check("dfu: a lost end-of-transfer is sent again", DfuFlasher.flash(bl, img, QUIET).success && bl.state == 6);
+
+        bl = new FakeBootloader(false, false);
+        bl.loseBlock = true;
+        r = DfuFlasher.flash(bl, img, QUIET);
+        check("dfu: a bootloader that dropped out of the download stops the flash", !r.success && bl.received.size() == DfuFlasher.BLOCK);
     }
 
     static void testDfu(byte[] img, boolean reject, boolean reset) {

@@ -66,6 +66,8 @@ public final class AppModel {
     public LiveInput live = LiveInput.NEUTRAL;
     public Telemetry tele;
     public String serial;
+    /** Version of Razer's firmware or the bootloader while one of them is attached, else null. */
+    public String version;
     public boolean accessDenied;
     public long appliedCrc;
 
@@ -133,17 +135,24 @@ public final class AppModel {
     /** KishiDS firmware with live editing, talking to us. */
     public boolean isLive() { return device == Device.CUSTOM && tele != null && tele.live; }
 
+    /** " 2.70", or nothing when the version isn't known. */
+    public String versionSuffix() { return version == null ? "" : " " + version; }
+
+    /** The attached controller is a hardware revision KishiDS firmware isn't made for. */
+    public boolean unsupported() { return DfuFlasher.unsupportedReason(version) != null; }
+
     public String deviceTitle() {
         switch (device) {
             case CUSTOM: return "Kishi connected";
             case CUSTOM_LOCKED: return "Kishi found";
-            case STOCK: return "Kishi (stock firmware)";
-            case BOOTLOADER: return "Bootloader ready";
+            case STOCK: return "Kishi (stock firmware" + versionSuffix() + ")";
+            case BOOTLOADER: return "Bootloader" + versionSuffix() + " ready";
             default: return "No controller";
         }
     }
 
     public String deviceDetail() {
+        if (unsupported()) return "This Kishi is a different hardware revision, which KishiDS firmware doesn't support.";
         switch (device) {
             case CUSTOM:
                 if (isLive()) return "Live editing is on. Changes apply instantly.";
@@ -205,6 +214,7 @@ public final class AppModel {
             if (d != Device.CUSTOM) { live = LiveInput.NEUTRAL; tele = null; }
         }
         serial = link.serial;
+        version = link.version();
         accessDenied = link.accessDenied;
         if (device == Device.CUSTOM) {
             live = link.input;
@@ -412,6 +422,7 @@ public final class AppModel {
         cancelled = false;
         flashNow = false;
         if (onShowFirmware != null) onShowFirmware.run();
+        if (unsupported()) { failUnsupported(); return; }
 
         if (restore) {
             byte[] st = stock.loadStored();
@@ -435,7 +446,10 @@ public final class AppModel {
         }
     }
 
+    private void failUnsupported() { fail("This Kishi isn't supported", DfuFlasher.unsupportedReason(version)); }
+
     private void enterReady() {
+        if (unsupported()) { failUnsupported(); return; }
         if (demo || link.bootloaderReady()) {
             flowTitle = "Bootloader detected";
             flowDetail = restoring ? "Ready to restore the original Razer firmware." : "Ready to write your settings to the controller.";
@@ -510,6 +524,14 @@ public final class AppModel {
         Device want = restoring ? Device.STOCK : Device.CUSTOM;
         boolean arrived = device == want || (!restoring && device == Device.CUSTOM_LOCKED);
         if (!arrived) {
+            if (waited > 30000 && device == Device.BOOTLOADER) {
+                fail("Flashing didn't complete", "The controller is still in update mode, so it didn't start the new firmware. Unplug it, enter update mode again and retry.");
+                return;
+            }
+            if (waited > 30000 && !restoring && device == Device.STOCK) {
+                fail("Flashing didn't complete", "The controller restarted with Razer's firmware, so it didn't accept the new one.");
+                return;
+            }
             if (waited > 30000) finishVerify(false, restoring ? "Original firmware written" : "Firmware written",
                     "Unplug and replug the controller if it doesn't reappear.");
             return;
